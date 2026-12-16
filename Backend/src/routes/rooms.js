@@ -15,7 +15,39 @@ const createRoomLimiter = rateLimit({
   },
 });
 
-export function createRoomRouter(roomManager) {
+const resultsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: {
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many result lookups. Please wait a moment and try again.',
+    },
+  },
+});
+
+function toResults(game) {
+  const players = [...(game.players ?? [])]
+    .sort((left, right) => right.score - left.score || left.nickname.localeCompare(right.nickname))
+    .map((player, index) => ({
+      rank: index + 1,
+      nickname: player.nickname,
+      score: player.score,
+      correctAnswers: player.correctAnswers,
+    }));
+
+  return {
+    roomCode: game.roomCode,
+    topic: game.topic,
+    reason: game.reason ?? 'completed',
+    leaderboard: players,
+    endedAt: game.endedAt instanceof Date ? game.endedAt.toISOString() : game.endedAt,
+  };
+}
+
+export function createRoomRouter(roomManager, { findCompletedGame = async () => null } = {}) {
   const router = Router();
 
   router.post('/', createRoomLimiter, async (request, response) => {
@@ -40,6 +72,27 @@ export function createRoomRouter(roomManager) {
           message: 'Quiz questions could not be generated. Check the LLM configuration and try again.',
         },
       });
+    }
+  });
+
+  router.get('/:roomCode/results', resultsLimiter, async (request, response, next) => {
+    const roomCode = String(request.params.roomCode ?? '').toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(roomCode)) {
+      return response.status(400).json({
+        error: { code: 'INVALID_PAYLOAD', message: 'Room code must be six letters or digits' },
+      });
+    }
+
+    try {
+      const game = await findCompletedGame(roomCode);
+      if (!game) {
+        return response.status(404).json({
+          error: { code: 'RESULTS_NOT_FOUND', message: 'No finished game was found for that room code' },
+        });
+      }
+      return response.json(toResults(game));
+    } catch (error) {
+      return next(error);
     }
   });
 
