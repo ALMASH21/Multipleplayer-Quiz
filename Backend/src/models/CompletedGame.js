@@ -27,6 +27,7 @@ const completedGameSchema = new mongoose.Schema(
   {
     roomCode: { type: String, required: true, unique: true },
     topic: { type: String, required: true },
+    reason: { type: String, enum: ['completed', 'host_ended', 'host_disconnected'], default: 'completed' },
     questions: { type: [questionSchema], required: true },
     players: { type: [playerSchema], required: true },
     startedAt: { type: Date, required: true },
