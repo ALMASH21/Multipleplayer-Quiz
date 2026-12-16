@@ -46,12 +46,16 @@ try {
   })));
 
   let answeredQuestions = 0;
+  let answerFailures = 0;
   const answeredQuestion = new WeakMap();
   for (const socket of players) {
     socket.on('game:question', ({ questionIndex }) => {
       if (answeredQuestion.get(socket) === questionIndex) return;
       answeredQuestion.set(socket, questionIndex);
       socket.emit('player:answer', { roomCode, answerIndex: 0 });
+    });
+    socket.on('game:error', () => {
+      answerFailures += 1;
     });
   }
   host.on('game:question', () => {
@@ -68,12 +72,28 @@ try {
 
   await emitWithAck(host, 'host:start', { roomCode });
   const result = await finished;
+
+  if (result.reason !== 'completed') {
+    throw new Error(`Expected the game to finish normally, got reason "${result.reason}"`);
+  }
+  if (result.leaderboard.length !== playerCount) {
+    throw new Error(`Expected ${playerCount} leaderboard entries, got ${result.leaderboard.length}`);
+  }
+  if (answeredQuestions !== questionCount) {
+    throw new Error(`Expected ${questionCount} questions, got ${answeredQuestions}`);
+  }
+  if (answerFailures > 0) {
+    throw new Error(`${answerFailures} answer submissions were rejected`);
+  }
+
   console.info(JSON.stringify({
     roomCode,
     players: playerCount,
     questions: answeredQuestions,
     results: result.leaderboard.length,
     reason: result.reason,
+    answerFailures,
+    topScore: result.leaderboard[0]?.score ?? 0,
   }, null, 2));
 } finally {
   for (const socket of clients) socket.disconnect();
