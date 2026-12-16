@@ -10,7 +10,9 @@ function createInitialState(session) {
     timePerQuestion: session?.role === "host" ? session.timePerQuestion : null,
     phase: null,
     players: [],
+    playerDetails: [],
     playerCount: 0,
+    connectedCount: 0,
     question: null,
     reveal: null,
     leaderboard: [],
@@ -49,6 +51,29 @@ function withResult(state, questionIndex, leaderboard) {
     rank: own.rank
   };
 }
+function normalizePlayers(players) {
+  if (!Array.isArray(players)) return [];
+  return players
+    .map((player) => {
+      if (typeof player === "string") return { nickname: player, connected: true };
+      if (!player || typeof player !== "object" || typeof player.nickname !== "string") return null;
+      return {
+        id: typeof player.id === "string" ? player.id : void 0,
+        nickname: player.nickname,
+        connected: player.connected !== false
+      };
+    })
+    .filter(Boolean);
+}
+function withDetails(details, fallbackCount = 0) {
+  const normalized = normalizePlayers(details);
+  return {
+    playerDetails: normalized,
+    players: normalized.map((player) => player.nickname),
+    playerCount: normalized.length > 0 ? normalized.length : fallbackCount,
+    connectedCount: normalized.filter((player) => player.connected).length
+  };
+}
 function gameReducer(state, action) {
   switch (action.type) {
     case "CONNECTION":
@@ -58,25 +83,42 @@ function gameReducer(state, action) {
         connectionError: action.error === void 0 ? state.connectionError : action.error
       };
     case "HOST_STATE": {
+      const snapshot = action.state;
+      const details = Array.isArray(snapshot.players)
+        ? normalizePlayers(snapshot.players)
+        : state.playerDetails;
+      const playerCount = Number.isInteger(snapshot.playerCount)
+        ? snapshot.playerCount
+        : details.length;
       const next = {
         ...state,
         role: "host",
-        roomCode: action.state.roomCode,
-        topic: action.state.topic,
-        phase: action.state.phase,
-        playerCount: action.state.playerCount,
-        leaderboard: action.state.leaderboard,
+        roomCode: snapshot.roomCode,
+        topic: snapshot.topic,
+        phase: snapshot.phase,
+        players: details.map((player) => player.nickname),
+        playerDetails: details,
+        playerCount,
+        connectedCount: Number.isInteger(snapshot.connectedCount)
+          ? snapshot.connectedCount
+          : details.filter((player) => player.connected).length,
+        leaderboard: snapshot.leaderboard ?? state.leaderboard,
         connectionError: null
       };
-      if (action.state.phase === "finished") {
+      if (Object.prototype.hasOwnProperty.call(snapshot, "question")) next.question = snapshot.question;
+      if (Object.prototype.hasOwnProperty.call(snapshot, "reveal")) next.reveal = snapshot.reveal;
+      if (Object.prototype.hasOwnProperty.call(snapshot, "answerCount")) next.answerCount = snapshot.answerCount;
+      if (Object.prototype.hasOwnProperty.call(snapshot, "paused")) next.paused = snapshot.paused;
+      if (snapshot.phase === "finished") {
         next.finished = state.finished ?? {
-          roomCode: action.state.roomCode,
-          reason: "completed",
-          leaderboard: action.state.leaderboard,
-          endedAt: (/* @__PURE__ */ new Date()).toISOString()
+          roomCode: snapshot.roomCode,
+          reason: snapshot.reason ?? "completed",
+          leaderboard: snapshot.leaderboard ?? state.leaderboard,
+          endedAt: snapshot.endedAt ?? new Date().toISOString()
         };
+        next.paused = null;
       }
-      if (action.state.phase === "lobby") {
+      if (snapshot.phase === "lobby") {
         next.paused = null;
         next.question = null;
         next.reveal = null;
@@ -92,7 +134,8 @@ function gameReducer(state, action) {
         nickname: action.data.nickname,
         phase: action.data.phase,
         leaderboard: action.data.leaderboard,
-        playerCount: Math.max(state.playerCount, action.data.leaderboard.length),
+        playerCount: Math.max(state.playerCount, action.data.playerCount ?? action.data.leaderboard.length),
+        paused: action.data.paused ?? state.paused,
         connectionError: null
       };
     case "PLAYER_REJOINED":
@@ -103,20 +146,22 @@ function gameReducer(state, action) {
         nickname: action.data.nickname,
         phase: action.data.phase,
         leaderboard: action.data.leaderboard,
-        playerCount: Math.max(state.playerCount, action.data.leaderboard.length),
+        playerCount: Math.max(state.playerCount, action.data.playerCount ?? action.data.leaderboard.length),
+        paused: action.data.paused ?? state.paused,
         connectionError: null
       };
-    case "LOBBY":
+    case "LOBBY": {
+      const details = normalizePlayers(action.payload.players);
       return {
         ...state,
         roomCode: action.payload.roomCode,
         topic: action.payload.topic,
         phase: action.payload.phase,
-        players: action.payload.players.map((player) => player.nickname),
-        playerCount: action.payload.players.length,
+        ...withDetails(details, action.payload.playerCount ?? details.length),
         paused: null,
         answerCount: null
       };
+    }
     case "QUESTION": {
       const isSameQuestion = state.question?.questionIndex === action.payload.questionIndex;
       if (isSameQuestion) {
@@ -157,6 +202,34 @@ function gameReducer(state, action) {
       return {
         ...next,
         lastResult: withResult(next, action.payload.questionIndex, state.leaderboard)
+      };
+    }
+    case "REJOIN_REVEAL": {
+      const { question, reveal, leaderboard, answerIndex = null } = action;
+      const own = ownEntry(leaderboard, state.nickname);
+      return {
+        ...state,
+        phase: "reveal",
+        question,
+        reveal,
+        leaderboard,
+        playerCount: Math.max(state.playerCount, leaderboard.length),
+        paused: null,
+        answerCount: null,
+        selectedAnswer: answerIndex,
+        answerStatus: answerIndex !== null ? "confirmed" : "idle",
+        answerError: null,
+        answerRetryable: false,
+        lastResult: own
+          ? {
+            questionIndex: reveal.questionIndex,
+            answerIndex,
+            correct: answerIndex !== null && answerIndex === reveal.correctIndex,
+            points: null,
+            totalScore: own.score,
+            rank: own.rank
+          }
+          : null
       };
     }
     case "LEADERBOARD":
@@ -209,6 +282,14 @@ function gameReducer(state, action) {
         answerCount: null,
         lastResult: state.reveal ? withResult(state, state.reveal.questionIndex, action.payload.leaderboard) : state.lastResult
       };
+    case "REMOVED":
+    case "REJOIN_FAILED":
+      return {
+        ...createInitialState(null),
+        bootstrapped: true,
+        connection: "offline",
+        rejoinError: action.message
+      };
     case "SERVER_ERROR":
       return { ...state, error: action.payload };
     case "CLEAR_ERROR":
@@ -222,13 +303,6 @@ function gameReducer(state, action) {
         connection: state.role ? "connected" : state.connection,
         rejoinError: null,
         connectionError: null
-      };
-    case "REJOIN_FAILED":
-      return {
-        ...createInitialState(null),
-        bootstrapped: true,
-        connection: "offline",
-        rejoinError: action.message
       };
     case "CLEAR_REJOIN_ERROR":
       return { ...state, rejoinError: null };
