@@ -25,13 +25,24 @@ export class RoomError extends Error {
 }
 
 export class RoomManager {
-  constructor({ io, generateQuestions, persistFinishedGame, reconnectGraceMs, basePoints, speedBonus }) {
+  constructor({
+    io,
+    generateQuestions,
+    persistFinishedGame,
+    reconnectGraceMs,
+    basePoints,
+    speedBonus,
+    maxPlayers = 200,
+    lobbyRoomTtlMs = 30 * 60 * 1000,
+  }) {
     this.io = io;
     this.generateQuestions = generateQuestions;
     this.persistFinishedGame = persistFinishedGame;
     this.reconnectGraceMs = reconnectGraceMs;
     this.basePoints = basePoints;
     this.speedBonus = speedBonus;
+    this.maxPlayers = maxPlayers;
+    this.lobbyRoomTtlMs = lobbyRoomTtlMs;
     this.rooms = new Map();
     this.socketRoomCodes = new Map();
   }
@@ -63,11 +74,14 @@ export class RoomManager {
       pausedRemainingMs: 0,
       startedAt: null,
       endedAt: null,
+      finishReason: null,
       savePromise: null,
       cleanupTimer: null,
+      orphanTimer: null,
     };
 
     this.rooms.set(roomCode, room);
+    this.scheduleOrphanCleanup(room);
     return {
       roomCode,
       hostToken,
@@ -77,13 +91,30 @@ export class RoomManager {
     };
   }
 
+  scheduleOrphanCleanup(room) {
+    room.orphanTimer = setTimeout(() => {
+      if (!room.hostSocketId && room.phase === 'lobby') {
+        this.cleanupRoom(room);
+      }
+    }, this.lobbyRoomTtlMs);
+    room.orphanTimer.unref?.();
+  }
+
   joinPlayer({ roomCode, nickname, socketId }) {
     const room = this.getRoom(roomCode);
+    if (room.phase === 'finished') {
+      throw new RoomError('ROOM_FINISHED', 'This game has already finished');
+    }
     if (room.phase !== 'lobby') {
       throw new RoomError('ROOM_ALREADY_STARTED', 'This room has already started');
     }
     if ([...room.players.values()].some((player) => player.socketId === socketId)) {
       throw new RoomError('ALREADY_JOINED', 'This connection has already joined the room');
+    }
+
+    const activePlayers = [...room.players.values()].filter((player) => !player.expired);
+    if (activePlayers.length >= this.maxPlayers) {
+      throw new RoomError('ROOM_FULL', 'This room is full');
     }
 
     const normalizedNickname = nickname.toLocaleLowerCase();
@@ -115,6 +146,7 @@ export class RoomManager {
       playerToken,
       nickname: player.nickname,
       phase: room.phase,
+      playerCount: activePlayers.length + 1,
       leaderboard: this.getLeaderboard(room),
     };
   }
@@ -145,16 +177,18 @@ export class RoomManager {
       playerId: player.id,
       nickname: player.nickname,
       phase: room.phase,
+      playerCount: this.getActivePlayers(room, { connectedOnly: false }).length,
       leaderboard: this.getLeaderboard(room),
-      question: room.phase === 'question'
-        ? { ...this.getPublicQuestion(room), endsAt: new Date(room.questionEndsAt).toISOString() }
-        : null,
-      reveal: room.phase === 'reveal'
+      question: room.phase === 'question' || room.phase === 'reveal'
         ? {
-          questionIndex: room.currentQuestionIndex,
-          correctIndex: room.questions[room.currentQuestionIndex].correctIndex,
+          ...this.getPublicQuestion(room),
+          ...(room.phase === 'question'
+            ? { endsAt: new Date(room.questionEndsAt).toISOString() }
+            : {}),
         }
         : null,
+      reveal: room.phase === 'reveal' ? this.getRevealPayload(room) : null,
+      paused: room.phase === 'paused' ? this.getPausedPayload(room) : null,
     };
   }
 
@@ -164,19 +198,16 @@ export class RoomManager {
       throw new RoomError('INVALID_HOST_TOKEN', 'Host credentials are invalid');
     }
 
+    clearTimeout(room.orphanTimer);
+    room.orphanTimer = null;
     clearTimeout(room.hostDisconnectTimer);
     room.hostDisconnectTimer = null;
     room.hostSocketId = socketId;
     this.trackSocket(socketId, roomCode);
     this.io.sockets.sockets.get(socketId)?.join(roomCode);
 
-    return {
-      roomCode,
-      phase: room.phase,
-      topic: room.topic,
-      playerCount: room.players.size,
-      leaderboard: this.getLeaderboard(room),
-    };
+    if (room.phase === 'lobby') this.emitLobby(room);
+    return this.getRoomSnapshot(room);
   }
 
   updateQuestions({ roomCode, socketId, questions }) {
@@ -200,10 +231,14 @@ export class RoomManager {
     if (room.phase !== 'lobby') {
       throw new RoomError('INVALID_GAME_STATE', 'The game can only start from the lobby');
     }
-    if (room.players.size === 0) {
-      throw new RoomError('NO_PLAYERS', 'At least one player must join before the game starts');
+
+    const connectedPlayers = this.getActivePlayers(room, { connectedOnly: true });
+    if (connectedPlayers.length === 0) {
+      throw new RoomError('NO_PLAYERS', 'At least one connected player must join before the game starts');
     }
 
+    clearTimeout(room.orphanTimer);
+    room.orphanTimer = null;
     room.startedAt = new Date();
     this.sendNextQuestion(room);
   }
@@ -229,11 +264,92 @@ export class RoomManager {
       answeredAt: Date.now(),
     });
     this.emitAnswerCount(room);
+    this.maybeRevealIfAllAnswered(room);
+  }
 
-    const activePlayers = [...room.players.values()].filter((candidate) => candidate.socketId);
-    if (activePlayers.length > 0 && activePlayers.every((candidate) => candidate.answers.has(room.currentQuestionIndex))) {
-      this.revealAnswer(room);
+  leavePlayer({ roomCode, socketId }) {
+    const room = this.rooms.get(roomCode);
+    if (!room) return { left: false };
+
+    const player = [...room.players.values()].find((candidate) => candidate.socketId === socketId);
+    if (!player) return { left: false };
+
+    clearTimeout(player.removalTimer);
+    player.removalTimer = null;
+    room.players.delete(player.id);
+    this.untrackSocket(socketId, roomCode);
+    this.io.sockets.sockets.get(socketId)?.leave(roomCode);
+
+    if (room.phase === 'lobby') {
+      this.emitLobby(room);
+    } else if (room.phase !== 'finished') {
+      this.emitLeaderboard(room);
+      this.emitAnswerCount(room);
+      this.maybeRevealIfAllAnswered(room);
     }
+
+    return { left: true, nickname: player.nickname };
+  }
+
+  kickPlayer({ roomCode, socketId, nickname }) {
+    const room = this.getRoom(roomCode);
+    this.assertHost(room, socketId);
+    if (room.phase === 'finished') {
+      throw new RoomError('INVALID_GAME_STATE', 'The game has already finished');
+    }
+
+    const normalized = nickname.toLocaleLowerCase();
+    const player = [...room.players.values()].find(
+      (candidate) => candidate.nickname.toLocaleLowerCase() === normalized,
+    );
+    if (!player) {
+      throw new RoomError('PLAYER_NOT_FOUND', 'That player is no longer in the room');
+    }
+
+    clearTimeout(player.removalTimer);
+    player.removalTimer = null;
+    room.players.delete(player.id);
+
+    if (player.socketId) {
+      const target = this.io.sockets.sockets.get(player.socketId);
+      target?.emit('player:kicked', {
+        roomCode,
+        reason: 'host_kicked',
+        message: 'The host removed you from the room.',
+      });
+      target?.leave(roomCode);
+      this.untrackSocket(player.socketId, roomCode);
+    }
+
+    if (room.phase === 'lobby') {
+      this.emitLobby(room);
+    } else {
+      this.emitLeaderboard(room);
+      this.emitAnswerCount(room);
+      this.maybeRevealIfAllAnswered(room);
+    }
+
+    return { nickname: player.nickname };
+  }
+
+  hostReveal({ roomCode, socketId }) {
+    const room = this.getRoom(roomCode);
+    this.assertHost(room, socketId);
+    if (room.phase !== 'question') {
+      throw new RoomError('INVALID_GAME_STATE', 'There is no active question to reveal');
+    }
+
+    this.revealAnswer(room);
+    return { questionIndex: room.currentQuestionIndex };
+  }
+
+  endGame({ roomCode, socketId }) {
+    const room = this.getRoom(roomCode);
+    this.assertHost(room, socketId);
+    if (room.phase !== 'finished') {
+      void this.finishGame(room, 'host_ended');
+    }
+    return { ended: true };
   }
 
   resumeGame({ roomCode, socketId }) {
@@ -254,8 +370,11 @@ export class RoomManager {
         ...this.getPublicQuestion(room),
         endsAt: new Date(room.questionEndsAt).toISOString(),
       });
+      this.emitAnswerCount(room);
       room.questionTimer = setTimeout(() => this.revealAnswer(room), room.pausedRemainingMs);
     } else if (room.phase === 'reveal') {
+      this.io.to(room.roomCode).emit('game:reveal', this.getRevealPayload(room));
+      this.emitLeaderboard(room);
       room.transitionTimer = setTimeout(() => this.sendNextQuestion(room), room.pausedRemainingMs);
     } else {
       this.emitLobby(room);
@@ -273,7 +392,7 @@ export class RoomManager {
       if (room.hostSocketId === socketId) {
         room.hostSocketId = null;
         if (room.phase !== 'finished') {
-          this.pauseForHostDisconnect(room);
+          if (room.phase !== 'lobby') this.pauseForHostDisconnect(room);
           room.hostDisconnectTimer = setTimeout(() => {
             if (!room.hostSocketId && room.phase !== 'finished') {
               void this.finishGame(room, 'host_disconnected');
@@ -288,6 +407,7 @@ export class RoomManager {
         player.socketId = null;
         player.disconnectedAt = new Date();
         if (room.phase === 'question') this.emitAnswerCount(room);
+        this.maybeRevealIfAllAnswered(room);
         player.removalTimer = setTimeout(() => {
           if (player.socketId || !room.players.has(player.id)) return;
           if (room.phase === 'lobby') {
@@ -296,6 +416,10 @@ export class RoomManager {
           } else if (room.phase !== 'finished') {
             player.expired = true;
             this.emitLeaderboard(room);
+            if (room.phase === 'question') {
+              this.emitAnswerCount(room);
+              this.maybeRevealIfAllAnswered(room);
+            }
           }
         }, this.reconnectGraceMs);
       }
@@ -314,10 +438,7 @@ export class RoomManager {
       room.pausedRemainingMs = NEXT_QUESTION_DELAY_MS;
     }
     room.phase = 'paused';
-    this.io.to(room.roomCode).emit('game:paused', {
-      reason: 'host_disconnected',
-      reconnectWithinMs: this.reconnectGraceMs,
-    });
+    this.io.to(room.roomCode).emit('game:paused', this.getPausedPayload(room));
   }
 
   sendNextQuestion(room) {
@@ -346,10 +467,16 @@ export class RoomManager {
     clearTimeout(room.questionTimer);
     room.phase = 'reveal';
     const question = room.questions[room.currentQuestionIndex];
+    const optionCounts = [0, 0, 0, 0];
 
     for (const player of room.players.values()) {
+      if (player.expired) continue;
       const answer = player.answers.get(room.currentQuestionIndex);
-      if (!answer || answer.answerIndex !== question.correctIndex) continue;
+      if (!answer) continue;
+      if (Number.isInteger(answer.answerIndex) && answer.answerIndex >= 0 && answer.answerIndex < optionCounts.length) {
+        optionCounts[answer.answerIndex] += 1;
+      }
+      if (answer.answerIndex !== question.correctIndex) continue;
 
       const awarded = calculateScore({
         elapsedMs: answer.answeredAt - room.currentQuestionStartedAt,
@@ -365,21 +492,30 @@ export class RoomManager {
     this.io.to(room.roomCode).emit('game:reveal', {
       questionIndex: room.currentQuestionIndex,
       correctIndex: question.correctIndex,
+      optionCounts,
     });
     this.emitLeaderboard(room);
     room.transitionTimer = setTimeout(() => this.sendNextQuestion(room), NEXT_QUESTION_DELAY_MS);
   }
 
+  maybeRevealIfAllAnswered(room) {
+    if (room.phase !== 'question') return;
+    const activePlayers = this.getActivePlayers(room, { connectedOnly: true });
+    if (activePlayers.length > 0 && activePlayers.every((player) => player.answers.has(room.currentQuestionIndex))) {
+      this.revealAnswer(room);
+    }
+  }
+
   async finishGame(room, reason) {
     if (room.phase === 'finished') return;
-    clearTimeout(room.questionTimer);
-    clearTimeout(room.transitionTimer);
-    clearTimeout(room.hostDisconnectTimer);
+    this.clearRoomTimers(room);
     room.phase = 'finished';
     room.endedAt = new Date();
+    room.finishReason = reason;
 
     const results = {
       roomCode: room.roomCode,
+      topic: room.topic,
       reason,
       leaderboard: this.getLeaderboard(room),
       endedAt: room.endedAt.toISOString(),
@@ -390,6 +526,7 @@ export class RoomManager {
       room.savePromise = this.persistFinishedGame({
         roomCode: room.roomCode,
         topic: room.topic,
+        reason,
         questions: room.questions,
         players: [...room.players.values()].map(({ nickname, score, correctAnswers, joinedAt }) => ({
           nickname,
@@ -408,7 +545,46 @@ export class RoomManager {
       });
     }
 
-    room.cleanupTimer = setTimeout(() => this.rooms.delete(room.roomCode), FINISHED_ROOM_TTL_MS);
+    room.cleanupTimer = setTimeout(() => this.cleanupRoom(room), FINISHED_ROOM_TTL_MS);
+    room.cleanupTimer.unref?.();
+  }
+
+  getRoomSnapshot(room) {
+    const question = room.currentQuestionIndex >= 0 && room.currentQuestionIndex < room.questions.length
+      ? {
+        ...this.getPublicQuestion(room),
+        ...(room.phase === 'question'
+          ? { endsAt: new Date(room.questionEndsAt).toISOString() }
+          : {}),
+      }
+      : null;
+    const activePlayers = this.getActivePlayers(room, { connectedOnly: false });
+
+    return {
+      roomCode: room.roomCode,
+      phase: room.phase,
+      topic: room.topic,
+      playerCount: activePlayers.length,
+      connectedCount: activePlayers.filter((player) => player.socketId).length,
+      players: activePlayers.map((player) => ({
+        id: player.id,
+        nickname: player.nickname,
+        connected: Boolean(player.socketId),
+      })),
+      leaderboard: this.getLeaderboard(room),
+      question,
+      reveal: room.phase === 'reveal' ? this.getRevealPayload(room) : null,
+      answerCount: room.phase === 'question' || room.phase === 'reveal'
+        ? this.getAnswerCount(room)
+        : null,
+      paused: room.phase === 'paused' ? this.getPausedPayload(room) : null,
+      ...(room.phase === 'finished'
+        ? {
+          reason: room.finishReason ?? 'completed',
+          endedAt: room.endedAt ? room.endedAt.toISOString() : null,
+        }
+        : {}),
+    };
   }
 
   getPublicQuestion(room) {
@@ -420,6 +596,47 @@ export class RoomManager {
       text: question.text,
       options: question.options,
       timePerQuestion: room.timePerQuestion,
+    };
+  }
+
+  getRevealPayload(room) {
+    const question = room.questions[room.currentQuestionIndex];
+    if (!question) return null;
+    const optionCounts = [0, 0, 0, 0];
+    for (const player of room.players.values()) {
+      if (player.expired) continue;
+      const answer = player.answers.get(room.currentQuestionIndex);
+      if (answer && Number.isInteger(answer.answerIndex) && answer.answerIndex >= 0 && answer.answerIndex < 4) {
+        optionCounts[answer.answerIndex] += 1;
+      }
+    }
+    return {
+      questionIndex: room.currentQuestionIndex,
+      correctIndex: question.correctIndex,
+      optionCounts,
+    };
+  }
+
+  getPausedPayload(room) {
+    return {
+      reason: 'host_disconnected',
+      reconnectWithinMs: this.reconnectGraceMs,
+      pausedPhase: room.pausedPhase,
+    };
+  }
+
+  getActivePlayers(room, { connectedOnly = false } = {}) {
+    return [...room.players.values()].filter((player) => (
+      !player.expired && (!connectedOnly || Boolean(player.socketId))
+    ));
+  }
+
+  getAnswerCount(room) {
+    const players = this.getActivePlayers(room, { connectedOnly: true });
+    return {
+      questionIndex: room.currentQuestionIndex,
+      answeredCount: players.filter((player) => player.answers.has(room.currentQuestionIndex)).length,
+      playerCount: players.length,
     };
   }
 
@@ -443,20 +660,22 @@ export class RoomManager {
   }
 
   emitAnswerCount(room) {
-    const players = [...room.players.values()].filter((player) => !player.expired);
-    this.io.to(room.roomCode).emit('game:answerCount', {
-      questionIndex: room.currentQuestionIndex,
-      answeredCount: players.filter((player) => player.answers.has(room.currentQuestionIndex)).length,
-      playerCount: players.length,
-    });
+    this.io.to(room.roomCode).emit('game:answerCount', this.getAnswerCount(room));
   }
 
   emitLobby(room) {
+    const players = this.getActivePlayers(room, { connectedOnly: false });
     this.io.to(room.roomCode).emit('room:lobby', {
       roomCode: room.roomCode,
       topic: room.topic,
       phase: room.phase,
-      players: [...room.players.values()].map(({ nickname }) => ({ nickname })),
+      playerCount: players.length,
+      connectedCount: players.filter((player) => player.socketId).length,
+      players: players.map((player) => ({
+        id: player.id,
+        nickname: player.nickname,
+        connected: Boolean(player.socketId),
+      })),
     });
   }
 
@@ -470,6 +689,50 @@ export class RoomManager {
     const roomCodes = this.socketRoomCodes.get(socketId) ?? new Set();
     roomCodes.add(roomCode);
     this.socketRoomCodes.set(socketId, roomCodes);
+  }
+
+  untrackSocket(socketId, roomCode) {
+    const roomCodes = this.socketRoomCodes.get(socketId);
+    if (!roomCodes) return;
+    roomCodes.delete(roomCode);
+    if (roomCodes.size === 0) this.socketRoomCodes.delete(socketId);
+  }
+
+  clearRoomTimers(room) {
+    clearTimeout(room.questionTimer);
+    clearTimeout(room.transitionTimer);
+    clearTimeout(room.hostDisconnectTimer);
+    clearTimeout(room.cleanupTimer);
+    clearTimeout(room.orphanTimer);
+    for (const player of room.players.values()) {
+      clearTimeout(player.removalTimer);
+      player.removalTimer = null;
+    }
+    room.questionTimer = null;
+    room.transitionTimer = null;
+    room.hostDisconnectTimer = null;
+    room.cleanupTimer = null;
+    room.orphanTimer = null;
+  }
+
+  cleanupRoom(room) {
+    this.clearRoomTimers(room);
+    if (room.hostSocketId) this.untrackSocket(room.hostSocketId, room.roomCode);
+    for (const player of room.players.values()) {
+      if (player.socketId) this.untrackSocket(player.socketId, room.roomCode);
+    }
+    this.rooms.delete(room.roomCode);
+  }
+
+  async shutdown() {
+    const saves = [];
+    for (const room of this.rooms.values()) {
+      this.clearRoomTimers(room);
+      if (room.savePromise) saves.push(room.savePromise);
+    }
+    await Promise.allSettled(saves);
+    this.rooms.clear();
+    this.socketRoomCodes.clear();
   }
 
   getRoom(roomCode) {
