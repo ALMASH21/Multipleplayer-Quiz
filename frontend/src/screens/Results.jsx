@@ -7,6 +7,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
@@ -15,8 +16,11 @@ import { EmptyState } from '../components/EmptyState';
 import { LeaderboardList } from '../components/LeaderboardList';
 import { Podium } from '../components/Podium';
 import { Container, FooterNote, Page, Screen, TopBar } from '../components/Shell';
+import { Spinner } from '../components/Spinner';
 import { useGame } from '../game/GameContext';
+import { fetchResults } from '../lib/api';
 import { formatScore, ordinal, pluralize, reasonLabel } from '../lib/format';
+import { saveResults } from '../lib/storage';
 
 function OwnResult({ entry, nickname, totalPlayers }) {
   if (!entry) {
@@ -102,7 +106,16 @@ function OwnResult({ entry, nickname, totalPlayers }) {
 export default function Results() {
   const { state, leave } = useGame();
   const navigate = useNavigate();
-  const finished = state.finished;
+  const localFinished = state.finished;
+  const [remoteRequest, setRemoteRequest] = useState(null);
+  const roomCode = localFinished?.roomCode ?? state.roomCode;
+  const shouldFetchRemote = !localFinished && !(state.leaderboard?.length > 0) && Boolean(roomCode);
+  const remoteQuery = shouldFetchRemote ? roomCode : null;
+  const matchingRemoteRequest = remoteRequest?.roomCode === remoteQuery ? remoteRequest : null;
+  const remoteFinished = matchingRemoteRequest?.result ?? null;
+  const loadingRemote = Boolean(remoteQuery && !matchingRemoteRequest);
+  const remoteError = matchingRemoteRequest?.error ?? null;
+  const finished = localFinished ?? remoteFinished;
   const entries = finished?.leaderboard ?? state.leaderboard ?? [];
   const isHost = state.role === 'host';
   const own = state.nickname
@@ -110,10 +123,30 @@ export default function Results() {
     : null;
   const winner = entries[0];
   const reason = finished?.reason ?? 'completed';
-  const roomCode = finished?.roomCode ?? state.roomCode;
+
+  useEffect(() => {
+    if (!remoteQuery) return;
+    let alive = true;
+    fetchResults(remoteQuery)
+      .then((result) => {
+        if (!alive) return;
+        setRemoteRequest({ roomCode: remoteQuery, result });
+        saveResults(remoteQuery, result);
+      })
+      .catch((error) => {
+        if (!alive) return;
+        setRemoteRequest({
+          roomCode: remoteQuery,
+          error: error?.message ?? 'Could not load the saved results.',
+        });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [remoteQuery]);
 
   function exitTo(path) {
-    leave();
+    void leave();
     navigate(path, { replace: true });
   }
 
@@ -123,16 +156,23 @@ export default function Results() {
         <TopBar roleLabel={isHost ? 'Host' : 'Player'} />
         <Screen className="flex items-center">
           <Container size="narrow">
-            <EmptyState
-              icon={<Trophy className="h-10 w-10" aria-hidden="true" />}
-              title="No results to show yet"
-              description="This game has not finished, or the results were not saved on this device. Head home and start a new quiz."
-              action={(
-                <Button onClick={() => exitTo('/')} icon={<Home className="h-4 w-4" aria-hidden="true" />}>
-                  Back home
-                </Button>
-              )}
-            />
+            {loadingRemote ? (
+              <Card padding="lg" className="flex items-center gap-3">
+                <Spinner className="h-5 w-5" label="Loading results" />
+                <p className="text-sm font-bold">Loading the saved results…</p>
+              </Card>
+            ) : (
+              <EmptyState
+                icon={<Trophy className="h-10 w-10" aria-hidden="true" />}
+                title="No results to show yet"
+                description={remoteError ?? 'This game has not finished, or the results are not available. Head home and start a new quiz.'}
+                action={(
+                  <Button onClick={() => exitTo('/')} icon={<Home className="h-4 w-4" aria-hidden="true" />}>
+                    Back home
+                  </Button>
+                )}
+              />
+            )}
           </Container>
         </Screen>
       </Page>

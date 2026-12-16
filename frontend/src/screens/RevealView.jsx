@@ -92,6 +92,9 @@ export default function RevealView({ role }) {
   const correctText = question.options[reveal.correctIndex];
   const noAnswer = result?.answerIndex === null || result?.answerIndex === undefined;
   const correct = Boolean(result?.correct);
+  const optionCounts = Array.isArray(reveal.optionCounts) ? reveal.optionCounts : null;
+  const totalAnswers = optionCounts ? optionCounts.reduce((sum, count) => sum + count, 0) : 0;
+  const optionColors = ['bg-coral', 'bg-sky', 'bg-lime', 'bg-violet'];
   const resultTone = !result
     ? 'bg-paper-deep'
     : noAnswer
@@ -205,6 +208,36 @@ export default function RevealView({ role }) {
             <p className="mt-2 text-xs font-medium text-muted">
               Your pick is outlined in {correct ? 'green' : 'red'}. The correct answer is always marked.
             </p>
+          )}
+
+          {!isPlayer && optionCounts && (
+            <div className="mt-4 rounded-card border-2 border-ink bg-surface p-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-muted">Answer split</h2>
+                <span className="text-xs font-bold text-muted">{totalAnswers} answers</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {question.options.map((option, index) => {
+                  const count = optionCounts[index] ?? 0;
+                  const ratio = totalAnswers > 0 ? count / totalAnswers : 0;
+                  const isCorrect = index === reveal.correctIndex;
+                  return (
+                    <div key={index} className="flex items-center gap-2 text-xs font-semibold">
+                      <span className="w-5 shrink-0 text-center font-display text-sm font-extrabold">
+                        {String.fromCharCode(65 + index)}
+                      </span>
+                      <div className="h-3 flex-1 overflow-hidden rounded-full border-2 border-ink bg-paper-deep">
+                        <div
+                          className={`h-full origin-left rounded-full ${isCorrect ? 'bg-success' : optionColors[index]}`}
+                          style={{ transform: `scaleX(${ratio})` }}
+                        />
+                      </div>
+                      <span className="w-8 text-right tabular-nums">{count}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
 
