@@ -21,9 +21,9 @@ export default function PlayerLobby() {
   const playerCount = Math.max(state.playerCount, names.length);
 
   function handleLeave() {
-    const ok = window.confirm('Leave the lobby? You can rejoin with the room code if the game has not started.');
+    const ok = window.confirm('Leave the lobby? Your spot and nickname will be freed immediately.');
     if (!ok) return;
-    leave();
+    void leave();
     navigate('/', { replace: true });
   }
 

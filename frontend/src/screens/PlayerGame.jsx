@@ -25,9 +25,9 @@ function PlayerTopBar() {
   const own = state.leaderboard.find((entry) => entry.nickname === state.nickname);
 
   function handleLeave() {
-    const ok = window.confirm('Leave the quiz? Your score will stay on the board for the host.');
+    const ok = window.confirm('Leave the quiz? Your progress will be removed from this room.');
     if (!ok) return;
-    leave();
+    void leave();
     navigate('/', { replace: true });
   }
 
