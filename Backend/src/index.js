@@ -33,22 +33,48 @@ const roomManager = new RoomManager({
   reconnectGraceMs: config.reconnectGraceMs,
   basePoints: config.basePoints,
   speedBonus: config.speedBonus,
+  maxPlayers: config.maxPlayers,
+  lobbyRoomTtlMs: config.lobbyRoomTtlMs,
 });
 
-const app = createApp({ roomManager, corsOrigins: config.corsOrigins });
+const app = createApp({
+  roomManager,
+  corsOrigins: config.corsOrigins,
+  trustProxy: config.trustProxy,
+  findCompletedGame: (roomCode) => CompletedGame.findOne({ roomCode }).lean(),
+});
 httpServer.on('request', app);
-registerSocketHandlers(io, roomManager);
+registerSocketHandlers(io, roomManager, { trustProxy: config.trustProxy });
 
 httpServer.listen(config.port, () => {
   console.info(`Quiz backend listening on port ${config.port}`);
 });
 
+let shuttingDown = false;
+
 async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.info(`${signal} received; shutting down`);
-  io.close();
+
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    timer.unref?.();
+    io.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  await roomManager.shutdown();
   await mongoose.disconnect();
   process.exit(0);
 }
 
 process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught exception:', error);
+});
