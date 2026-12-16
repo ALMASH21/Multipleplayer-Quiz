@@ -2,6 +2,8 @@ import {
   answerSchema,
   joinHostSchema,
   joinPlayerSchema,
+  kickPlayerSchema,
+  leavePlayerSchema,
   rejoinPlayerSchema,
   roomCodeSchema,
   updateQuestionsSchema,
@@ -27,10 +29,20 @@ function validate(schema, payload) {
   return result.data;
 }
 
-export function registerSocketHandlers(io, roomManager) {
+function clientIp(socket) {
+  const forwarded = socket.handshake?.headers?.['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return socket.handshake?.address ?? 'unknown';
+}
+
+export function registerSocketHandlers(io, roomManager, { trustProxy = false } = {}) {
   const limiter = createSocketRateLimiter({ limit: 5, windowMs: 10000 });
+  const joinLimiter = createSocketRateLimiter({ limit: 30, windowMs: 60000 });
 
   io.on('connection', (socket) => {
+    const ip = trustProxy ? clientIp(socket) : (socket.handshake?.address ?? 'unknown');
     const bind = (eventName, schema, action, { rateLimit = false } = {}) => {
       socket.on(eventName, async (payload, ack) => {
         try {
@@ -65,9 +77,24 @@ export function registerSocketHandlers(io, roomManager) {
       roomManager.resumeGame({ roomCode: data.roomCode, socketId: socket.id });
     }, { rateLimit: true });
 
-    bind('player:join', joinPlayerSchema, (data) => (
-      roomManager.joinPlayer({ ...data, socketId: socket.id })
+    bind('host:reveal', roomCodeSchema, (data) => (
+      roomManager.hostReveal({ ...data, socketId: socket.id })
     ), { rateLimit: true });
+
+    bind('host:end', roomCodeSchema, (data) => (
+      roomManager.endGame({ ...data, socketId: socket.id })
+    ), { rateLimit: true });
+
+    bind('host:kick', kickPlayerSchema, (data) => (
+      roomManager.kickPlayer({ ...data, socketId: socket.id })
+    ), { rateLimit: true });
+
+    bind('player:join', joinPlayerSchema, (data) => {
+      if (!joinLimiter.allow(ip, 'player:join')) {
+        throw new RoomError('RATE_LIMITED', 'Too many join attempts. Please wait a minute and try again.');
+      }
+      return roomManager.joinPlayer({ ...data, socketId: socket.id });
+    }, { rateLimit: true });
 
     bind('player:rejoin', rejoinPlayerSchema, (data) => (
       roomManager.rejoinPlayer({ ...data, socketId: socket.id })
@@ -76,6 +103,10 @@ export function registerSocketHandlers(io, roomManager) {
     bind('player:answer', answerSchema, (data) => {
       roomManager.submitAnswer({ ...data, socketId: socket.id });
     }, { rateLimit: true });
+
+    bind('player:leave', leavePlayerSchema, (data) => (
+      roomManager.leavePlayer({ ...data, socketId: socket.id })
+    ), { rateLimit: true });
 
     socket.on('disconnect', () => {
       limiter.clearSocket(socket.id);
