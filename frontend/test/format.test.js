@@ -37,6 +37,7 @@ test("ordinal handles the teens exception and standard suffixes", () => {
 test("reasonLabel maps known reasons and falls back", () => {
   assert.equal(reasonLabel("completed"), "The quiz wrapped up.");
   assert.equal(reasonLabel("host_disconnected"), "The host disconnected, so the game ended.");
+  assert.equal(reasonLabel("host_ended"), "The host ended the quiz early.");
   assert.equal(reasonLabel("anything_else"), "The game has ended.");
 });
 

@@ -286,3 +286,146 @@ test("unknown actions are ignored", () => {
   const state = createInitialState(null);
   assert.equal(gameReducer(state, { type: "NOT_A_THING" }), state);
 });
+
+test("HOST_STATE syncs player details, question, reveal and answer counts", () => {
+  const state = gameReducer(createInitialState(HOST_SESSION), {
+    type: "HOST_STATE",
+    state: {
+      roomCode: "ABC123",
+      topic: "space",
+      phase: "reveal",
+      playerCount: 2,
+      connectedCount: 1,
+      players: [
+        { id: "p1", nickname: "A", connected: true },
+        { id: "p2", nickname: "B", connected: false },
+      ],
+      leaderboard: LEADERBOARD,
+      question: QUESTION,
+      reveal: { questionIndex: 0, correctIndex: 1, optionCounts: [1, 2, 0, 0] },
+      answerCount: { questionIndex: 0, answeredCount: 2, playerCount: 2 },
+      paused: null,
+    },
+  });
+
+  assert.equal(state.phase, "reveal");
+  assert.deepEqual(state.players, ["A", "B"]);
+  assert.deepEqual(state.playerDetails, [
+    { id: "p1", nickname: "A", connected: true },
+    { id: "p2", nickname: "B", connected: false },
+  ]);
+  assert.equal(state.playerCount, 2);
+  assert.equal(state.connectedCount, 1);
+  assert.deepEqual(state.reveal.optionCounts, [1, 2, 0, 0]);
+  assert.equal(state.answerCount.answeredCount, 2);
+});
+
+test("HOST_STATE paused snapshots carry the pause payload", () => {
+  const state = gameReducer(createInitialState(HOST_SESSION), {
+    type: "HOST_STATE",
+    state: {
+      roomCode: "ABC123",
+      topic: "space",
+      phase: "paused",
+      playerCount: 1,
+      players: [{ id: "p1", nickname: "A", connected: true }],
+      leaderboard: LEADERBOARD,
+      question: QUESTION,
+      reveal: null,
+      answerCount: null,
+      paused: { reason: "host_disconnected", reconnectWithinMs: 30000, pausedPhase: "question" },
+    },
+  });
+
+  assert.equal(state.phase, "paused");
+  assert.equal(state.paused.pausedPhase, "question");
+});
+
+test("LOBBY keeps connection state for each player", () => {
+  const state = gameReducer(createInitialState(null), {
+    type: "LOBBY",
+    payload: {
+      roomCode: "ABC123",
+      topic: "space",
+      phase: "lobby",
+      playerCount: 2,
+      connectedCount: 1,
+      players: [
+        { id: "p1", nickname: "A", connected: true },
+        { id: "p2", nickname: "B", connected: false },
+      ],
+    },
+  });
+
+  assert.equal(state.connectedCount, 1);
+  assert.equal(state.playerDetails[1].connected, false);
+  assert.deepEqual(state.players, ["A", "B"]);
+});
+
+test("REMOVED clears the session and surfaces the reason", () => {
+  const state = gameReducer(createInitialState(PLAYER_SESSION), {
+    type: "REMOVED",
+    message: "The host removed you from the room.",
+  });
+
+  assert.equal(state.role, null);
+  assert.equal(state.roomCode, null);
+  assert.equal(state.connection, "offline");
+  assert.equal(state.bootstrapped, true);
+  assert.equal(state.rejoinError, "The host removed you from the room.");
+});
+
+test("REVEAL keeps the host answer distribution", () => {
+  const state = gameReducer(
+    { ...createInitialState(HOST_SESSION), phase: "question", question: QUESTION },
+    {
+      type: "REVEAL",
+      payload: { questionIndex: 0, correctIndex: 1, optionCounts: [3, 1, 0, 2] },
+    },
+  );
+
+  assert.equal(state.phase, "reveal");
+  assert.deepEqual(state.reveal.optionCounts, [3, 1, 0, 2]);
+});
+
+test("REJOIN_REVEAL restores the question, reveal, leaderboard and own result", () => {
+  const state = gameReducer(createInitialState(PLAYER_SESSION), {
+    type: "REJOIN_REVEAL",
+    question: QUESTION,
+    reveal: { questionIndex: 0, correctIndex: 1, optionCounts: [1, 3, 0, 0] },
+    leaderboard: LEADERBOARD,
+    answerIndex: 1,
+  });
+
+  assert.equal(state.phase, "reveal");
+  assert.deepEqual(state.question, QUESTION);
+  assert.deepEqual(state.reveal.optionCounts, [1, 3, 0, 0]);
+  assert.deepEqual(state.leaderboard, LEADERBOARD);
+  assert.equal(state.playerCount, 1);
+  assert.equal(state.selectedAnswer, 1);
+  assert.equal(state.answerStatus, "confirmed");
+  assert.equal(state.paused, null);
+  assert.deepEqual(state.lastResult, {
+    questionIndex: 0,
+    answerIndex: 1,
+    correct: true,
+    points: null,
+    totalScore: 1500,
+    rank: 1,
+  });
+});
+
+test("REJOIN_REVEAL without an own leaderboard entry fabricates no result", () => {
+  const state = gameReducer(createInitialState(PLAYER_SESSION), {
+    type: "REJOIN_REVEAL",
+    question: QUESTION,
+    reveal: { questionIndex: 0, correctIndex: 1, optionCounts: [0, 0, 0, 0] },
+    leaderboard: [{ rank: 1, nickname: "Someone Else", score: 900, correctAnswers: 0 }],
+    answerIndex: null,
+  });
+
+  assert.equal(state.phase, "reveal");
+  assert.equal(state.selectedAnswer, null);
+  assert.equal(state.answerStatus, "idle");
+  assert.equal(state.lastResult, null);
+});
