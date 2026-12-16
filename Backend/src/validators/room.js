@@ -30,6 +30,15 @@ export const answerSchema = z.object({
   answerIndex: z.number().int().min(0).max(3),
 }).strict();
 
+export const leavePlayerSchema = z.object({
+  roomCode: z.string().regex(/^[A-Z0-9]{6}$/),
+}).strict();
+
+export const kickPlayerSchema = z.object({
+  roomCode: z.string().regex(/^[A-Z0-9]{6}$/),
+  nickname: z.string().trim().min(1).max(24),
+}).strict();
+
 const editableQuestionSchema = z.object({
   text: z.string().trim().min(1).max(1000),
   options: z.array(z.string().trim().min(1).max(500)).length(4),
