@@ -56,10 +56,12 @@ npm run test     # Node test runner (reducer, validation, storage, format)
 
 `npm run test` uses the built-in Node test runner — no extra dependencies:
 
-- `test/reducer.test.js` — game state machine (questions, answers, reveal scoring, pause, finish, rejoin, reset)
+- `test/reducer.test.js` — game state machine (questions, answers, reveal scoring, pause, finish, rejoin, reset, host snapshots, kicks, answer counts)
 - `test/validation.test.js` — room code, nickname, topic, question count/time, question shape
 - `test/storage.test.js` — localStorage session/answer/results validation with an in-memory store
-- `test/format.test.js` — score formatting, initials, ordinals, truncation, pluralization
+- `test/format.test.js` — score formatting, initials, ordinals, truncation, pluralization, end-reason labels
+
+The suite currently has 43 tests. GitHub Actions runs it along with lint and the production build.
 
 ---
 
@@ -105,7 +107,7 @@ Phase changes are routed automatically. A signed-in host/player cannot get stran
 - saves host/player credentials and room code in `localStorage`;
 - on boot, rejoins automatically with `host:join` or `player:rejoin`;
 - re-runs rejoin after any reconnect;
-- exposes actions (`joinRoom`, `openHostRoom`, `startGame`, `submitAnswer`, `retryAnswer`, `leave`) and a single reducer-driven state object.
+- exposes actions (`createRoom`, `openHostRoom`, `joinRoom`, `startGame`, `endGame`, `revealNow`, `kickPlayer`, `submitAnswer`, `retryAnswer`, `leave`) and a single reducer-driven state object.
 
 The app deliberately does **not** use React StrictMode, because double-invoked effects would create two socket connections and two rejoin attempts in development.
 
@@ -115,9 +117,10 @@ The app deliberately does **not** use React StrictMode, because double-invoked e
 
 - connection / bootstrap status;
 - role, room code, topic, phase;
-- players, answer count, question, reveal, leaderboard;
+- player details (nickname + connected), answer count, question, reveal, leaderboard;
 - own selected answer and confirmation status;
-- final results, pause state, errors.
+- final results, pause state, errors;
+- host snapshots and kicked/removed notices.
 
 Reveal results are derived from the leaderboard: the app compares the player’s score at question start with their score after reveal to compute points, and reads rank/correct count from the server board.
 
@@ -140,6 +143,7 @@ The reveal screen uses a local 3-second “next question” countdown because th
 - During a question, the player’s selected answer is restored from storage.
 - During a reveal, the backend’s extended `player:rejoin` response includes the reveal, so a reconnecting player still sees the correct answer.
 - A host reconnect resumes a paused room (`host:join` → `host:resume` when phase is `paused`).
+- Host snapshots (`host:state`) restore the full player list, counts, question, reveal, and pause state after a reload.
 - A “Reconnecting…” banner appears while the socket is down, with a manual retry.
 - If rejoin fails, the user gets a dedicated error screen instead of a broken game screen.
 
@@ -151,7 +155,7 @@ The reveal screen uses a local 3-second “next question” countdown because th
 | `quizpop.answer.v1.<roomCode>` | current question index + selected answer |
 | `quizpop.results.v1.<roomCode>` | final results payload |
 
-Results survive a reload so a player/host can return to the final board. Results are device-local; a player who was offline for the entire finish and has no saved result will get a rejoin error (the room already finished).
+Results survive a reload so a player/host can return to the final board. If the device has no saved result, the Results screen falls back to `GET /api/rooms/:roomCode/results` and refreshes the local copy from MongoDB.
 
 ### Accessibility and mobile
 
@@ -176,7 +180,7 @@ Verified against the real backend (MongoDB + a local OpenAI-compatible stub, so 
 | Reload mid-question | Player reloaded during question 2; session rejoin restored the room and current question, then the answer was accepted. |
 | Reconnect/leave flows | “Play again” / “Host another quiz” correctly clear state and leave the finished room. |
 
-`npm run lint` passes with warnings only; `npm run build` succeeds. The only build warning is the single JS chunk being larger than Vite’s 500kB advisory size.
+`npm run lint` passes with warnings only; `npm run build` succeeds. Routes are loaded with `React.lazy`, so screens ship as separate chunks; the entry chunk still contains React, Router, and Socket.IO and may exceed Vite’s 500kB advisory.
 
 ---
 
@@ -185,10 +189,16 @@ Verified against the real backend (MongoDB + a local OpenAI-compatible stub, so 
 Documented in `../CONTRACT.md`:
 
 - `host:updateQuestions` — apply host preview edits before the game starts.
+- `host:reveal`, `host:end`, `host:kick` — host controls during a game.
+- `player:leave` — free a nickname immediately.
 - `game:answerCount` — live `{ answeredCount, playerCount }` for the host.
-- `player:rejoin` now also returns `reveal` when the room is revealing.
+- `host:state` — full snapshot for host resync.
+- `player:rejoin` now also returns `question`, `reveal`, and `paused`.
+- `game:reveal` includes `optionCounts`; `game:finished` includes a reason.
+- `player:kicked` — terminal notice for a removed player.
+- `GET /api/rooms/:roomCode/results` — final standings fallback.
 
-Existing events, payloads, HTTP routes, and backend tests are unchanged (`npm test` in `Backend` passes).
+Existing events, payloads, and backend tests remain compatible. The backend suite covers scoring, HTTP validation, the results endpoint, and the room lifecycle.
 
 ---
 
@@ -206,21 +216,21 @@ Existing events, payloads, HTTP routes, and backend tests are unchanged (`npm te
 
 - `main.jsx` — loads fonts + global CSS, creates the React root.
 - `index.css` — Tailwind import, `@theme` tokens (colors, radii, shadows, animations), base reset, safe-area utilities, paper grid, reduced-motion rules.
-- `App.jsx` — router, provider, phase routing, boot/rejoin gates, role guards, results route, global banners.
+- `App.jsx` — router, provider, phase routing, boot/rejoin gates, role guards, results route, global banners, error boundary, lazy-loaded screens.
 
 ### `src/lib/`
 
 - `config.js` — reads `VITE_SERVER_URL`, trims trailing slashes, exposes dev flag.
 - `socket.js` — one Socket.IO client, ack helper with typed timeout errors, connection waiter.
-- `api.js` — `POST /api/rooms` with 75s abort, `GET /health`, response shape validation, friendly API errors.
+- `api.js` — `POST /api/rooms` with 75s abort, `GET /health`, `GET /api/rooms/:roomCode/results`, response shape validation, friendly API errors.
 - `storage.js` — safe localStorage read/write/remove, session validation, answers, results, leaderboard snapshots.
 - `validation.js` — room code normalization/validation, nickname, topic, question count/time, quiz question validation, integer clamp.
 - `format.js` — score formatting, initials, ordinals, reason labels, truncation, pluralization.
 
 ### `src/game/`
 
-- `reducer.js` — initial state and all state transitions (connection, host state, join/rejoin, question, reveal, leaderboard, answer status, pause, finish, errors, reset).
-- `GameContext.jsx` — socket listener registration/cleanup, auto-rejoin, host/player actions, answer locking, persistence, global state provider.
+- `reducer.js` — initial state and all state transitions (connection, host state snapshots, join/rejoin, question, reveal, leaderboard, answer status, pause, finish, kick/removal, errors, reset).
+- `GameContext.jsx` — socket listener registration/cleanup, auto-rejoin, host/player actions, answer locking, persistence, results fallback, global state provider.
 - `usePhaseRouting.js` — maps server phase → route and navigates automatically.
 - `useServerTimer.js` — `endsAt`-driven countdown + transform-based progress bar; also local reveal countdown.
 - `useReducedMotion.js` — reactive `prefers-reduced-motion` hook.
@@ -235,15 +245,16 @@ Existing events, payloads, HTTP routes, and backend tests are unchanged (`npm te
 - `Card.jsx` — `Card` (tones/padding) and `Stage` (large game surface).
 - `ConnectionBanner.jsx` — fixed reconnecting/offline banner with retry.
 - `EmptyState.jsx` — reusable empty/placeholder panel.
+- `ErrorBoundary.jsx` — top-level render-error fallback with a reload action.
 - `Input.jsx` — labelled input with hint, error, left/right slots, 16px text.
 - `LeaderboardList.jsx` — ranked rows, own-player highlight, correct-answer count, trend arrows, FLIP reorder animation, own-rank row when outside the top slice.
 - `Logo.jsx` — Quizpop wordmark and four-tile logo mark.
 - `OptionButton.jsx` — A/B/C/D answer tile with idle/selected/correct/wrong/dimmed states.
 - `PausedOverlay.jsx` — host-disconnect overlay with reconnect countdown and leave action.
-- `PlayerChips.jsx` — live lobby name chips (animates only for small rooms).
+- `PlayerChips.jsx` — live lobby chips with away state and an optional remove button.
 - `Podium.jsx` — top-three podium with staggered rise animation and empty seats.
 - `RejoinError.jsx` — friendly terminal rejoin failure screen.
-- `RoomCode.jsx` — large six-character code, copy-code and copy-join-link actions.
+- `RoomCode.jsx` — six-character code, copy-code, copy-join-link, and a scannable QR code.
 - `ServerErrorBanner.jsx` — global dismissible server error toast.
 - `Shell.jsx` — `Page`, `Container`, `Screen`, `TopBar`, `FooterNote` layout primitives.
 - `Spinner.jsx` — accessible loading spinner.
@@ -255,19 +266,20 @@ Existing events, payloads, HTTP routes, and backend tests are unchanged (`npm te
 - `Home.jsx` — landing page with host/play entry cards and a static illustrative game card (decorative, not mock data).
 - `Join.jsx` — room code/nickname form, server health check, field-level error mapping.
 - `HostCreate.jsx` — topic/count/time controls, AI generation, generated question preview, inline editing, save validation, open-lobby flow.
-- `HostLobby.jsx` — room code sharing, quiz summary, live players, start button with connection/empty guards.
+- `HostLobby.jsx` — room code sharing/QR, quiz summary, live players with away state and kick, start guards, end lobby.
 - `PlayerLobby.jsx` — personal waiting screen, room code, live player list, leave flow.
-- `HostGame.jsx` — host question view, server timer, live answer count, reveal, paused state.
+- `HostGame.jsx` — host question view, server timer, live answer count, reveal-now, end quiz, paused state.
 - `PlayerGame.jsx` — mobile answer flow, answer lock, confirmation/error/retry states, server timer, reveal and pause.
-- `RevealView.jsx` — correct answer, player result card, answer review, top-5 standings, next-question countdown; handles reconnecting into a reveal.
-- `Results.jsx` — final podium, own result/rank, host summary, full standings, play-again/home actions.
+- `RevealView.jsx` — correct answer, player result card, answer split, answer review, top-5 standings, next-question countdown; handles reconnecting into a reveal.
+- `Results.jsx` — final podium, own result/rank, host summary, full standings, remote-results fallback, play-again/home actions.
 - `NotFound.jsx` — 404 with routes back into the app.
 
-### Backend files touched (additive only)
+### Backend files touched (additive)
 
-- `Backend/src/validators/room.js` — `updateQuestionsSchema`.
-- `Backend/src/sockets/handlers.js` — registers `host:updateQuestions`.
-- `Backend/src/services/roomManager.js` — `updateQuestions`, `emitAnswerCount`, answer-count broadcasts, reveal on `player:rejoin`.
+- `Backend/src/validators/room.js` — `updateQuestionsSchema`, `leavePlayerSchema`, `kickPlayerSchema`.
+- `Backend/src/sockets/handlers.js` — registers host controls, leave, and IP join throttling.
+- `Backend/src/services/roomManager.js` — host snapshots, question editing, reveal/end/kick/leave, capacity, answer counts, pause/resume, cleanup.
+- `Backend/src/routes/rooms.js` — results endpoint.
 - `CONTRACT.md` — documents the new events/fields.
 
 ---
@@ -276,4 +288,5 @@ Existing events, payloads, HTTP routes, and backend tests are unchanged (`npm te
 
 - The app is JavaScript/JSX only; no `.ts`/`.tsx` files or TypeScript config remain.
 - All quiz content comes from the backend AI at runtime. The home-page game card and example topic chips are illustrative UI, not stored quiz data.
-- The bundle is a single chunk for now. If it grows, split host/game/results routes with `React.lazy` and dynamic imports.
+- Routes are lazy-loaded; the entry chunk still contains React, Router, and Socket.IO. Host/game/results screens are emitted as separate Vite chunks.
+- A top-level error boundary catches unexpected render errors and offers a reload instead of a blank page.
