@@ -29,6 +29,8 @@ function reasonLabel(reason) {
       return "The quiz wrapped up.";
     case "host_disconnected":
       return "The host disconnected, so the game ended.";
+    case "host_ended":
+      return "The host ended the quiz early.";
     default:
       return "The game has ended.";
   }

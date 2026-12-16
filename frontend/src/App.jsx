@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -8,19 +8,21 @@ import {
 } from 'react-router-dom';
 import { BootScreen } from './components/BootScreen';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { RejoinError } from './components/RejoinError';
 import { ServerErrorBanner } from './components/ServerErrorBanner';
 import { GameProvider, useGame } from './game/GameContext';
 import { routeForPhase, usePhaseRouting } from './game/usePhaseRouting';
-import Home from './screens/Home';
-import HostCreate from './screens/HostCreate';
-import HostGame from './screens/HostGame';
-import HostLobby from './screens/HostLobby';
-import Join from './screens/Join';
-import NotFound from './screens/NotFound';
-import PlayerGame from './screens/PlayerGame';
-import PlayerLobby from './screens/PlayerLobby';
-import Results from './screens/Results';
+
+const Home = lazy(() => import('./screens/Home'));
+const HostCreate = lazy(() => import('./screens/HostCreate'));
+const HostGame = lazy(() => import('./screens/HostGame'));
+const HostLobby = lazy(() => import('./screens/HostLobby'));
+const Join = lazy(() => import('./screens/Join'));
+const NotFound = lazy(() => import('./screens/NotFound'));
+const PlayerGame = lazy(() => import('./screens/PlayerGame'));
+const PlayerLobby = lazy(() => import('./screens/PlayerLobby'));
+const Results = lazy(() => import('./screens/Results'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -72,45 +74,47 @@ function AppFrame() {
     <>
       <ScrollToTop />
       <ConnectionBanner />
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/host" element={<HostCreate />} />
-        <Route
-          path="/host/lobby"
-          element={(
-            <RoleGate role="host">
-              <HostLobby />
-            </RoleGate>
-          )}
-        />
-        <Route
-          path="/host/game"
-          element={(
-            <RoleGate role="host">
-              <HostGame />
-            </RoleGate>
-          )}
-        />
-        <Route path="/play" element={<Join />} />
-        <Route
-          path="/play/lobby"
-          element={(
-            <RoleGate role="player">
-              <PlayerLobby />
-            </RoleGate>
-          )}
-        />
-        <Route
-          path="/play/game"
-          element={(
-            <RoleGate role="player">
-              <PlayerGame />
-            </RoleGate>
-          )}
-        />
-        <Route path="/results" element={<ResultsRoute />} />
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+      <Suspense fallback={<BootScreen />}>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/host" element={<HostCreate />} />
+          <Route
+            path="/host/lobby"
+            element={(
+              <RoleGate role="host">
+                <HostLobby />
+              </RoleGate>
+            )}
+          />
+          <Route
+            path="/host/game"
+            element={(
+              <RoleGate role="host">
+                <HostGame />
+              </RoleGate>
+            )}
+          />
+          <Route path="/play" element={<Join />} />
+          <Route
+            path="/play/lobby"
+            element={(
+              <RoleGate role="player">
+                <PlayerLobby />
+              </RoleGate>
+            )}
+          />
+          <Route
+            path="/play/game"
+            element={(
+              <RoleGate role="player">
+                <PlayerGame />
+              </RoleGate>
+            )}
+          />
+          <Route path="/results" element={<ResultsRoute />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Suspense>
       <ServerErrorBanner />
     </>
   );
@@ -118,10 +122,12 @@ function AppFrame() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <GameProvider>
-        <AppFrame />
-      </GameProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <GameProvider>
+          <AppFrame />
+        </GameProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }
