@@ -1,13 +1,15 @@
 import {
   CheckCircle2,
   Clock3,
+  Eye,
   LogOut,
   Radio,
   Users,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useState } from 'react';
 import { Alert } from '../components/Alert';
 import { AnswerCount } from '../components/AnswerCount';
+import { Button } from '../components/Button';
 import { Card, Stage } from '../components/Card';
 import { OptionButton } from '../components/OptionButton';
 import { PausedOverlay } from '../components/PausedOverlay';
@@ -19,14 +21,20 @@ import { pluralize } from '../lib/format';
 import RevealView from './RevealView';
 
 function HostTopBar() {
-  const { state, leave } = useGame();
-  const navigate = useNavigate();
+  const { state, endGame } = useGame();
+  const [ending, setEnding] = useState(false);
 
-  function handleLeave() {
-    const ok = window.confirm('Leave the game? The quiz will pause for every player.');
+  async function handleEnd() {
+    const ok = window.confirm('End the quiz for everyone? Players will see the final standings.');
     if (!ok) return;
-    leave();
-    navigate('/', { replace: true });
+    setEnding(true);
+    try {
+      await endGame();
+    } catch (error) {
+      window.alert(error?.message || 'Could not end the quiz. Try again.');
+    } finally {
+      setEnding(false);
+    }
   }
 
   return (
@@ -43,11 +51,12 @@ function HostTopBar() {
           </span>
           <button
             type="button"
-            onClick={handleLeave}
-            className="press inline-flex min-h-10 items-center gap-2 rounded-full border-2 border-ink bg-surface px-3.5 text-sm font-bold shadow-hard-sm"
+            onClick={() => void handleEnd()}
+            disabled={ending}
+            className="press inline-flex min-h-10 items-center gap-2 rounded-full border-2 border-ink bg-surface px-3.5 text-sm font-bold shadow-hard-sm disabled:opacity-60"
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
-            <span className="hidden sm:inline">Leave</span>
+            <span className="hidden sm:inline">{ending ? 'Ending…' : 'End quiz'}</span>
           </button>
         </>
       )}
@@ -81,7 +90,9 @@ function GameLoading({ title = 'Loading the next question…' }) {
 }
 
 function HostQuestionView() {
-  const { state } = useGame();
+  const { state, revealNow } = useGame();
+  const [revealing, setRevealing] = useState(false);
+  const [revealError, setRevealError] = useState(null);
   const question = state.question;
 
   if (!question) return <GameLoading />;
@@ -89,6 +100,18 @@ function HostQuestionView() {
   const answered = state.answerCount?.answeredCount ?? 0;
   const total = state.answerCount?.playerCount ?? state.playerCount;
   const allIn = total > 0 && answered >= total;
+
+  async function handleReveal() {
+    setRevealing(true);
+    setRevealError(null);
+    try {
+      await revealNow();
+    } catch (error) {
+      setRevealError(error?.message || 'Could not reveal the answer.');
+    } finally {
+      setRevealing(false);
+    }
+  }
 
   return (
     <Page className="paper-grid">
@@ -130,6 +153,22 @@ function HostQuestionView() {
 
             <div className="space-y-3">
               <AnswerCount answered={answered} total={total} />
+
+              <Button
+                fullWidth
+                variant="secondary"
+                loading={revealing}
+                onClick={() => void handleReveal()}
+                icon={<Eye className="h-4 w-4" aria-hidden="true" />}
+              >
+                Reveal answer now
+              </Button>
+
+              {revealError && (
+                <Alert tone="error" title="Could not reveal">
+                  {revealError}
+                </Alert>
+              )}
 
               {allIn ? (
                 <Alert tone="success" title="All answers are in">

@@ -20,13 +20,21 @@ import { useGame } from '../game/GameContext';
 import { pluralize } from '../lib/format';
 
 export default function HostLobby() {
-  const { state, startGame, leave } = useGame();
+  const { state, startGame, kickPlayer, leave } = useGame();
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
+  const [kickError, setKickError] = useState(null);
   const navigate = useNavigate();
 
-  const players = state.players;
-  const playerCount = players.length;
+  const details = state.playerDetails.length > 0
+    ? state.playerDetails
+    : state.players.map((nickname) => ({ nickname, connected: true }));
+  const names = details.map((player) => player.nickname);
+  const playerCount = Math.max(details.length, state.playerCount);
+  const connectedCount = details.length > 0
+    ? details.filter((player) => player.connected).length
+    : state.connectedCount;
+  const awayNames = details.filter((player) => !player.connected).map((player) => player.nickname);
   const questionCount = state.hostQuestions?.length ?? 0;
   const connected = state.connection === 'connected';
 
@@ -42,10 +50,21 @@ export default function HostLobby() {
     }
   }
 
-  function handleLeave() {
-    const ok = window.confirm('Leave the lobby? Players in the room will be disconnected.');
+  async function handleKick(nickname) {
+    const ok = window.confirm(`Remove ${nickname} from the room?`);
     if (!ok) return;
-    leave();
+    setKickError(null);
+    try {
+      await kickPlayer(nickname);
+    } catch (error) {
+      setKickError(error?.message || 'Could not remove that player.');
+    }
+  }
+
+  function handleLeave() {
+    const ok = window.confirm('End the lobby for everyone? Players in the room will be disconnected.');
+    if (!ok) return;
+    void leave();
     navigate('/', { replace: true });
   }
 
@@ -60,7 +79,7 @@ export default function HostLobby() {
             className="press inline-flex min-h-10 items-center gap-2 rounded-full border-2 border-ink bg-surface px-3.5 text-sm font-bold text-ink shadow-hard-sm"
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
-            Leave
+            End lobby
           </button>
         )}
       />
@@ -124,24 +143,34 @@ export default function HostLobby() {
                     Reconnecting. Start unlocks when the socket is back.
                   </Alert>
                 )}
+                {awayNames.length > 0 && (
+                  <Alert tone="warning" className="mb-3 bg-amber text-ink">
+                    {pluralize(awayNames.length, 'player')} reconnecting. They keep their spot for a short window.
+                  </Alert>
+                )}
                 {startError && (
                   <Alert tone="error" className="mb-3" title="Could not start">
                     {startError}
+                  </Alert>
+                )}
+                {kickError && (
+                  <Alert tone="error" className="mb-3" title="Could not remove player">
+                    {kickError}
                   </Alert>
                 )}
                 <Button
                   size="lg"
                   fullWidth
                   loading={starting}
-                  disabled={!connected || playerCount === 0}
+                  disabled={!connected || connectedCount === 0}
                   onClick={() => void handleStart()}
                   icon={<Play className="h-5 w-5 fill-current" aria-hidden="true" />}
                 >
                   {starting ? 'Starting…' : 'Start quiz'}
                 </Button>
                 <p className="mt-2 text-center text-[11px] font-semibold text-paper/50">
-                  {playerCount === 0
-                    ? 'At least one player must join first.'
+                  {connectedCount === 0
+                    ? 'At least one connected player must join first.'
                     : 'Questions reveal when everyone answers or time runs out.'}
                 </p>
               </div>
@@ -158,7 +187,7 @@ export default function HostLobby() {
               </div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Nicknames appear live as players join
+                Nicknames appear live. Remove anyone who should not play.
               </p>
             </div>
 
@@ -171,7 +200,12 @@ export default function HostLobby() {
                 />
               ) : (
                 <div className="max-h-[46vh] overflow-y-auto pr-1">
-                  <PlayerChips names={players} animate={playerCount < 40} />
+                  <PlayerChips
+                    names={names}
+                    awayNames={awayNames}
+                    animate={playerCount < 40}
+                    onRemove={(nickname) => void handleKick(nickname)}
+                  />
                 </div>
               )}
             </Card>
