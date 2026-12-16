@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { ChevronDown, ChevronUp, Minus, Trophy } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useReducedMotion } from "../game/useReducedMotion";
 import { formatScore } from "../lib/format";
 import { Avatar } from "./Avatar";
@@ -71,7 +71,14 @@ function LeaderboardList({
   const reduced = useReducedMotion();
   const listRef = useRef(null);
   const prevRects = useRef(/* @__PURE__ */ new Map());
-  const prevRanks = useRef(/* @__PURE__ */ new Map());
+  const [rankSnapshot, setRankSnapshot] = useState(() => {
+    const ranks = new Map(entries.map((entry) => [entry.nickname, entry.rank]));
+    return { entries, previous: ranks, current: ranks };
+  });
+  if (rankSnapshot.entries !== entries) {
+    const current = new Map(entries.map((entry) => [entry.nickname, entry.rank]));
+    setRankSnapshot({ entries, previous: rankSnapshot.current, current });
+  }
   const visible = limit ? entries.slice(0, limit) : entries;
   const own = ownNickname ? entries.find((entry) => entry.nickname === ownNickname) : void 0;
   const ownOutside = Boolean(own && limit && !visible.some((entry) => entry.nickname === ownNickname));
@@ -101,7 +108,6 @@ function LeaderboardList({
       });
     }
     prevRects.current = nextRects;
-    prevRanks.current = new Map(entries.map((entry) => [entry.nickname, entry.rank]));
   }, [entries, limit, animate]);
   if (entries.length === 0) {
     return <EmptyState
@@ -114,7 +120,7 @@ function LeaderboardList({
   return <div className={clsx("space-y-1.5", className)}>
       <div ref={listRef} className="space-y-1.5">
         {visible.map((entry) => {
-    const previousRank = prevRanks.current.get(entry.nickname);
+    const previousRank = rankSnapshot.previous.get(entry.nickname);
     const delta = previousRank === void 0 ? 0 : previousRank - entry.rank;
     return <Row
       key={entry.nickname}
