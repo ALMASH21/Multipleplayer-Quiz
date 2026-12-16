@@ -6,11 +6,12 @@ function remainingFor(endsAt) {
   return Math.max(0, end - Date.now());
 }
 function useServerTimer(endsAt, totalMs, active = true) {
-  const [secondsLeft, setSecondsLeft] = useState(() => Math.ceil(remainingFor(endsAt) / 1e3));
+  const [secondsLeft, setSecondsLeft] = useState(
+    () => (active && endsAt ? Math.ceil(remainingFor(endsAt) / 1e3) : 0)
+  );
   const barRef = useRef(null);
   useEffect(() => {
     if (!active || !endsAt) {
-      setSecondsLeft(0);
       return;
     }
     let frame = 0;
@@ -34,10 +35,11 @@ function useServerTimer(endsAt, totalMs, active = true) {
     tick();
     return () => window.cancelAnimationFrame(frame);
   }, [endsAt, totalMs, active]);
+  const shownSeconds = active && endsAt ? secondsLeft : 0;
   return {
-    secondsLeft,
+    secondsLeft: shownSeconds,
     barRef,
-    isTimeUp: secondsLeft <= 0
+    isTimeUp: shownSeconds <= 0
   };
 }
 function useLocalCountdown(durationMs, resetKey) {
