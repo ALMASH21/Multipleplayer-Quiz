@@ -9,7 +9,7 @@ import {
   useState
 } from "react";
 import { flushSync } from "react-dom";
-import { ApiError, createRoom as createRoomApi } from "../lib/api";
+import { ApiError, createRoom as createRoomApi, fetchResults } from "../lib/api";
 import {
   clearAnswer,
   clearSession,
@@ -90,9 +90,9 @@ function GameProvider({ children }) {
         if (hostState.phase === "finished") {
           const results = loadResults(current.roomCode) ?? {
             roomCode: current.roomCode,
-            reason: "completed",
+            reason: hostState.reason ?? "completed",
             leaderboard: hostState.leaderboard,
-            endedAt: (/* @__PURE__ */ new Date()).toISOString()
+            endedAt: hostState.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()
           };
           saveResults(current.roomCode, results);
         }
@@ -103,21 +103,22 @@ function GameProvider({ children }) {
           12e3
         );
         dispatch({ type: "PLAYER_REJOINED", data, roomCode: current.roomCode });
-        if (data.question) {
+        if (data.paused) dispatch({ type: "PAUSED", payload: data.paused });
+        if (data.reveal) {
+          dispatch({
+            type: "REJOIN_REVEAL",
+            question: data.question,
+            reveal: data.reveal,
+            leaderboard: data.leaderboard,
+            answerIndex: data.question
+              ? loadAnswer(current.roomCode, data.question.questionIndex)
+              : null
+          });
+        } else if (data.question) {
           dispatch({
             type: "QUESTION",
             payload: data.question,
             restoredAnswer: loadAnswer(current.roomCode, data.question.questionIndex)
-          });
-        }
-        if (data.reveal) {
-          dispatch({ type: "REVEAL", payload: data.reveal });
-          dispatch({
-            type: "LEADERBOARD",
-            payload: {
-              questionIndex: data.reveal.questionIndex,
-              leaderboard: data.leaderboard
-            }
           });
         }
       }
@@ -125,8 +126,10 @@ function GameProvider({ children }) {
     } catch (error) {
       const requestError = error;
       if (requestError.code === "ROOM_FINISHED") {
-        const results = loadResults(current.roomCode);
+        const localResults = loadResults(current.roomCode);
+        const results = localResults ?? await fetchResults(current.roomCode).catch(() => null);
         if (results) {
+          saveResults(current.roomCode, results);
           dispatch({ type: "FINISHED", payload: results });
           dispatch({ type: "REJOIN_OK" });
           return;
@@ -181,9 +184,9 @@ function GameProvider({ children }) {
       if (payload.phase === "finished") {
         const results = loadResults(payload.roomCode) ?? {
           roomCode: payload.roomCode,
-          reason: "completed",
+          reason: payload.reason ?? "completed",
           leaderboard: payload.leaderboard,
-          endedAt: (/* @__PURE__ */ new Date()).toISOString()
+          endedAt: payload.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()
         };
         saveResults(payload.roomCode, results);
       }
@@ -215,6 +218,18 @@ function GameProvider({ children }) {
       clearAnswer(payload.roomCode);
       dispatch({ type: "FINISHED", payload });
     };
+    const onKicked = (payload) => {
+      const current = sessionRef.current;
+      if (!current || current.role !== "player") return;
+      needsRejoinRef.current = false;
+      answerLockRef.current = false;
+      applySession(null);
+      dispatch({
+        type: "REMOVED",
+        message: payload?.message ?? "The host removed you from the room."
+      });
+      socket.disconnect();
+    };
     const onError = (payload) => {
       if (activeRequestsRef.current > 0) return;
       dispatch({ type: "SERVER_ERROR", payload });
@@ -231,6 +246,7 @@ function GameProvider({ children }) {
     socket.on("game:answerCount", onAnswerCount);
     socket.on("game:paused", onPaused);
     socket.on("game:finished", onFinished);
+    socket.on("player:kicked", onKicked);
     socket.on("game:error", onError);
     return () => {
       socket.off("connect", onConnect);
@@ -245,9 +261,10 @@ function GameProvider({ children }) {
       socket.off("game:answerCount", onAnswerCount);
       socket.off("game:paused", onPaused);
       socket.off("game:finished", onFinished);
+      socket.off("player:kicked", onKicked);
       socket.off("game:error", onError);
     };
-  }, [performRejoin]);
+  }, [applySession, performRejoin]);
   useEffect(() => {
     if (bootstrapStartedRef.current) return;
     bootstrapStartedRef.current = true;
@@ -338,6 +355,42 @@ function GameProvider({ children }) {
       endRequest();
     }
   }, [beginRequest, endRequest]);
+  const endGame = useCallback(async () => {
+    const current = sessionRef.current;
+    if (!current || current.role !== "host") {
+      throw new SocketRequestError("NOT_HOST", "Only the host can end the game.");
+    }
+    beginRequest();
+    try {
+      await emitWithAck("host:end", { roomCode: current.roomCode }, 12e3);
+    } finally {
+      endRequest();
+    }
+  }, [beginRequest, endRequest]);
+  const revealNow = useCallback(async () => {
+    const current = sessionRef.current;
+    if (!current || current.role !== "host") {
+      throw new SocketRequestError("NOT_HOST", "Only the host can reveal the answer.");
+    }
+    beginRequest();
+    try {
+      await emitWithAck("host:reveal", { roomCode: current.roomCode }, 12e3);
+    } finally {
+      endRequest();
+    }
+  }, [beginRequest, endRequest]);
+  const kickPlayer = useCallback(async (nickname) => {
+    const current = sessionRef.current;
+    if (!current || current.role !== "host") {
+      throw new SocketRequestError("NOT_HOST", "Only the host can remove players.");
+    }
+    beginRequest();
+    try {
+      await emitWithAck("host:kick", { roomCode: current.roomCode, nickname }, 12e3);
+    } finally {
+      endRequest();
+    }
+  }, [beginRequest, endRequest]);
   const submitAnswer = useCallback(async (answerIndex) => {
     const current = stateRef.current;
     const activeSession = sessionRef.current;
@@ -383,15 +436,26 @@ function GameProvider({ children }) {
     answerLockRef.current = false;
     void submitAnswer(current.selectedAnswer);
   }, [submitAnswer]);
-  const leave = useCallback(() => {
+  const leave = useCallback(async () => {
+    const current = sessionRef.current;
+    answerLockRef.current = false;
+    needsRejoinRef.current = false;
+    rejoiningRef.current = false;
     flushSync(() => {
-      answerLockRef.current = false;
-      needsRejoinRef.current = false;
-      rejoiningRef.current = false;
       applySession(null);
-      socket.disconnect();
       dispatch({ type: "RESET" });
     });
+    if (current && socket.connected) {
+      try {
+        await emitWithAck(
+          current.role === "host" ? "host:end" : "player:leave",
+          { roomCode: current.roomCode },
+          1500
+        );
+      } catch {
+      }
+    }
+    socket.disconnect();
   }, [applySession]);
   const retryConnection = useCallback(() => {
     dispatch({ type: "CONNECTION", status: "connecting", error: null });
@@ -415,6 +479,9 @@ function GameProvider({ children }) {
     openHostRoom,
     joinRoom,
     startGame,
+    endGame,
+    revealNow,
+    kickPlayer,
     submitAnswer,
     retryAnswer,
     leave,
@@ -427,6 +494,9 @@ function GameProvider({ children }) {
     openHostRoom,
     joinRoom,
     startGame,
+    endGame,
+    revealNow,
+    kickPlayer,
     submitAnswer,
     retryAnswer,
     leave,
