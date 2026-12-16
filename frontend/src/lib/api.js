@@ -74,8 +74,53 @@ async function checkHealth() {
     return false;
   }
 }
+function isLeaderboardEntry(value) {
+  if (!value || typeof value !== "object") return false;
+  const entry = value;
+  return Number.isInteger(entry.rank) && typeof entry.nickname === "string" && Number.isFinite(entry.score) && Number.isInteger(entry.correctAnswers);
+}
+function isResultsResponse(value) {
+  if (!value || typeof value !== "object") return false;
+  const results = value;
+  return typeof results.roomCode === "string" && /^[A-Z0-9]{6}$/.test(results.roomCode) && typeof results.reason === "string" && typeof results.endedAt === "string" && Array.isArray(results.leaderboard) && results.leaderboard.every(isLeaderboardEntry);
+}
+async function fetchResults(roomCode) {
+  try {
+    const response = await fetch(
+      `${SERVER_URL}/api/rooms/${encodeURIComponent(roomCode)}/results`,
+      { signal: AbortSignal.timeout(8e3) }
+    );
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      const error = body?.error;
+      throw new ApiError(
+        error?.code ?? "REQUEST_FAILED",
+        error?.message ?? `The server returned HTTP ${response.status}.`,
+        response.status
+      );
+    }
+    if (!isResultsResponse(body)) {
+      throw new ApiError(
+        "INVALID_RESPONSE",
+        "The server returned unexpected results. Check the backend version.",
+        response.status
+      );
+    }
+    return body;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("TIMEOUT", "Loading the results took too long. Try again.");
+    }
+    throw new ApiError(
+      "NETWORK_ERROR",
+      `Could not reach the results server at ${SERVER_URL}.`
+    );
+  }
+}
 export {
   ApiError,
   checkHealth,
-  createRoom
+  createRoom,
+  fetchResults
 };
