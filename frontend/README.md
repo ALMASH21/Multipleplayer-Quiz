@@ -50,6 +50,8 @@ npm run build    # production build
 npm run preview  # preview the build
 npm run lint     # oxlint
 npm run test     # Node test runner (reducer, validation, storage, format)
+npm run e2e      # Playwright browser E2E (boots its own stack, see below)
+npm run e2e:ui   # Playwright UI mode
 ```
 
 ### Tests
@@ -62,6 +64,24 @@ npm run test     # Node test runner (reducer, validation, storage, format)
 - `test/format.test.js` — score formatting, initials, ordinals, truncation, pluralization, end-reason labels
 
 The suite currently has 43 tests. GitHub Actions runs it along with lint and the production build.
+
+### End-to-end tests (Playwright)
+
+`npm run e2e` drives the real browser flow: host creates a quiz, a player joins on a phone-sized viewport, both play the rounds, and the browser asserts the results screen **and** the persisted MongoDB record through `GET /api/rooms/:roomCode/results`. The spec also covers join/creation validation, host kick, early end, and a two-player game.
+
+The suite is self-contained: `playwright.config.js` starts three servers on dedicated ports so it never collides with your dev servers or a real OpenAI key:
+
+| Port | Process | Notes |
+| --- | --- | --- |
+| `4100` | `e2e/mock-openai.mjs` | Deterministic OpenAI-compatible stub (`/v1/chat/completions`) |
+| `4101` | `../Backend` (`npm start`) | Real backend; DB `quizpop_e2e` on `127.0.0.1:27017` |
+| `4173` | `npm run build && npm run preview` | Production build pointed at `http://127.0.0.1:4101` |
+
+Prerequisites: MongoDB reachable on `127.0.0.1:27017` (override with `E2E_MONGODB_URI`), `npm install`, and a Playwright browser (`npx playwright install chromium`). On Linux CI, `npx playwright install --with-deps chromium` installs system libraries too.
+
+The mock server returns `Right answer N` at index `N % 4`, so browser tests can click the known correct option by text. Because the backend rate-limits room creation to 10 per IP per hour, each E2E run starts fresh backend processes and shares a single worker.
+
+Playwright reports are written to `playwright-report/` and traces/screenshots to `test-results/` on failure; both are gitignored. The GitHub Actions `e2e` job starts a MongoDB service container, installs Chromium, runs `npm run e2e`, and uploads the report.
 
 ---
 
@@ -211,6 +231,11 @@ Existing events, payloads, and backend tests remain compatible. The backend suit
 - `.env.example` — `VITE_SERVER_URL`.
 - `package.json` — scripts and dependencies (no TypeScript).
 - `public/favicon.svg` — Quizpop four-tile mark.
+- `playwright.config.js` — E2E ports, Chromium project, and the mock/backend/preview `webServer` trio.
+- `e2e/mock-openai.mjs` — deterministic OpenAI-compatible stub for E2E.
+- `e2e/helpers.js` — shared host-create / room-code / player-join helpers.
+- `e2e/game.spec.js` — full live game, two-player game, and early host-end specs.
+- `e2e/lobby.spec.js` — join/creation validation, unknown room, and host-kick specs.
 
 ### `src/`
 

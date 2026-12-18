@@ -114,6 +114,8 @@ Because `VITE_SERVER_URL` is a build argument, rebuild the frontend image after 
 | `frontend` | `npm run preview` | Serve the production build |
 | `frontend` | `npm run lint` | Oxlint |
 | `frontend` | `npm test` | Reducer, validation, storage, and format tests (`node:test`) |
+| `frontend` | `npm run e2e` | Playwright browser E2E against the real backend + MongoDB, with a mock OpenAI-compatible server and a production preview build |
+| `frontend` | `npm run e2e:ui` | Playwright UI mode |
 
 ## HTTP API
 
@@ -239,9 +241,25 @@ The frontend suite uses the built-in Node test runner and needs no extra depende
 
 The backend room-manager suite uses an in-memory fake Socket.IO server. It covers host snapshots, joining/leaving/kicking, capacity limits, start guards, answer scoring and distribution, disconnect-triggered reveal, host pause/resume, persistence on end, and orphan-lobby cleanup.
 
-For a real end-to-end check, start MongoDB, the backend, and the frontend, then run the host flow in one browser and join from a phone-sized window in a second profile. The manual QA matrix (long nicknames, 100 players, rapid taps, slow network, reload mid-question, reconnect/leave) is documented in [`frontend/README.md`](./frontend/README.md).
+For a real end-to-end check, run the Playwright suite from `frontend`:
 
-GitHub Actions runs both suites, the frontend lint/build, and both Docker image builds on every push and pull request.
+```powershell
+cd frontend
+npx playwright install chromium   # once per machine
+npm run e2e
+```
+
+It starts its own deterministic OpenAI-compatible mock (`e2e/mock-openai.mjs`, port 4100), the real backend (port 4101, database `quizpop_e2e`), and a production preview build (port 4173), then drives Chromium through the host/player flow. MongoDB must be reachable on `127.0.0.1:27017` (override with `E2E_MONGODB_URI`). The seven specs cover:
+
+- host AI generation with 2 questions, player join from a phone viewport, both rounds answered correctly, results screen, and the persisted `GET /api/rooms/:roomCode/results` record;
+- a two-player game showing `Not this time` vs `Nailed it!` and the answer split;
+- host ending a quiz early (`reason: "host_ended"`);
+- join-form and host-creation validation, unknown room codes;
+- host kicking a player, the kicked player's rejoin error screen, and the freed nickname rejoining.
+
+The manual QA matrix (long nicknames, 100 players, rapid taps, slow network, reload mid-question, reconnect/leave) is still documented in [`frontend/README.md`](./frontend/README.md).
+
+GitHub Actions runs both unit suites, the frontend lint/build, the Playwright E2E job (with a MongoDB service container), and both Docker image builds on every push and pull request.
 
 ## Production notes
 
@@ -258,7 +276,7 @@ GitHub Actions runs both suites, the frontend lint/build, and both Docker image 
 - Room state, timers, and socket membership live in one Node process. Horizontal scaling needs the Redis Socket.IO adapter plus shared room/timer state.
 - No in-game chat, emotes, sound effects, team mode, or question types beyond four-option multiple choice.
 - No user accounts or cross-device game history; results are reachable by room code while the Mongo record exists.
-- Automated coverage is unit/integration level (`node:test`). The browser QA matrix is manual; there is no Playwright end-to-end suite yet.
+- Automated coverage: `node:test` unit/integration suites plus a 7-test Playwright browser E2E suite (`npm run e2e`). Longer manual QA scenarios (100 players, throttled networks, mid-question reloads) remain manual.
 
 ## More documentation
 
