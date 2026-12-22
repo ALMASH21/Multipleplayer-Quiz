@@ -14,7 +14,7 @@ The backend needs MongoDB and an OpenAI-compatible API key.
 
 ```bash
 cd ../Backend
-cp .env.example .env
+touch .env
 # edit .env: set MONGODB_URI and OPENAI_API_KEY
 npm install
 npm run dev
@@ -27,7 +27,6 @@ Its `CORS_ORIGINS` must include the frontend origin (`http://localhost:5173`).
 
 ```bash
 cd frontend
-cp .env.example .env
 npm install
 npm run dev
 ```
@@ -228,7 +227,7 @@ Existing events, payloads, and backend tests remain compatible. The backend suit
 
 - `index.html` — document shell, viewport/theme metadata, favicon, title/description.
 - `vite.config.js` — React + Tailwind v4 Vite plugins.
-- `.env.example` — `VITE_SERVER_URL`.
+- `VITE_SERVER_URL` is optional and defaults to `http://localhost:4000`.
 - `package.json` — scripts and dependencies (no TypeScript).
 - `public/favicon.svg` — Quizpop four-tile mark.
 - `playwright.config.js` — E2E ports, Chromium project, and the mock/backend/preview `webServer` trio.

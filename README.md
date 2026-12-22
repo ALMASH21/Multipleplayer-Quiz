@@ -34,7 +34,7 @@ Make sure MongoDB is listening on `mongodb://127.0.0.1:27017` (the default). The
 
 ```powershell
 cd Backend
-Copy-Item .env.example .env
+New-Item .env -ItemType File
 # edit .env: set MONGODB_URI and OPENAI_API_KEY
 npm install
 npm run dev
@@ -46,7 +46,6 @@ Check `http://localhost:4000/health`. It must report `{"status":"ok","database":
 
 ```powershell
 cd frontend
-Copy-Item .env.example .env
 npm install
 npm run dev
 ```
