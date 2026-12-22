@@ -3,7 +3,7 @@ const RESULTS_PREFIX = "quizpop.results.v1.";
 const ANSWER_PREFIX = "quizpop.answer.v1.";
 function readJson(key) {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = window.sessionStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -11,13 +11,13 @@ function readJson(key) {
 }
 function writeJson(key, value) {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    window.sessionStorage.setItem(key, JSON.stringify(value));
   } catch {
   }
 }
 function remove(key) {
   try {
-    window.localStorage.removeItem(key);
+    window.sessionStorage.removeItem(key);
   } catch {
   }
 }

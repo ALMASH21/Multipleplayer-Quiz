@@ -21,7 +21,7 @@ class MemoryStorage {
   }
 }
 
-globalThis.window = { localStorage: new MemoryStorage() };
+globalThis.window = { sessionStorage: new MemoryStorage() };
 
 const {
   clearAnswer,
@@ -48,7 +48,7 @@ const QUESTIONS = [
 ];
 
 function reset() {
-  window.localStorage.clear();
+  window.sessionStorage.clear();
 }
 
 test("host sessions round-trip and report their role", () => {
@@ -102,7 +102,7 @@ test("player sessions require a token and validate the room code", () => {
 
 test("garbage JSON is treated as no session", () => {
   reset();
-  window.localStorage.setItem("quizpop.session.v1", "{not json");
+  window.sessionStorage.setItem("quizpop.session.v1", "{not json");
   assert.equal(loadSession(), null);
 });
 
