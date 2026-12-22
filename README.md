@@ -1,4 +1,8 @@
-# Quizpop — real-time multiplayer quiz
+# Multipleplayer-Quiz
+
+A real-time multiplayer quiz game where players join rooms, compete in timed quizzes, and track their scores on a live leaderboard.
+
+## Quizpop — real-time multiplayer quiz
 
 Kahoot-style multiplayer quiz: a host types a topic, an LLM writes the questions, players join with a six-character room code from their phones, and everyone answers against a server-authoritative timer with speed scoring and live standings.
 
