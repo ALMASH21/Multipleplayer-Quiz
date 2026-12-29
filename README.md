@@ -1,5 +1,7 @@
 # Multipleplayer-Quiz
 
+**Live Demo:** [multipleplayer-quiz.vercel.app](https://multipleplayer-quiz.vercel.app/)
+
 A real-time multiplayer quiz game where players join rooms, compete in timed quizzes, and track their scores on a live leaderboard.
 
 ## Quizpop — real-time multiplayer quiz
